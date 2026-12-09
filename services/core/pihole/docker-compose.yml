@@ -12,8 +12,8 @@ services:
     env_file: .env
     environment:
       TZ: ${TZ}
-      WEBPASSWORD: ${SECURE_PASSWORD}
-      MAXDBDAYS: ${MAXDBDAYS}
+      FTLCONF_webserver_api_password: ${SECURE_PASSWORD}
+      FTLCONF_database_maxDBdays: ${MAXDBDAYS}
     volumes:
       - pihole_config:/etc/pihole/
       - pihole_dnsmasq:/etc/dnsmasq.d/

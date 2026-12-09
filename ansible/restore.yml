@@ -7,8 +7,6 @@
     - group_vars/all/secrets.yml
 
   vars:
-    # --- GLOBAL CONSTANTS (Single Source of Truth) ---
-    base_dir: "/opt/homelab-iac"
     remote_backup_dir: "{{ base_dir }}/backups/downloads"
     age_bin: "age"
     # Optional override: ansible-playbook restore.yml -e backup_prefix=2026-12-09_000000
