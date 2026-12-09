@@ -48,17 +48,17 @@ To ensure zero disruption to live applications, the migration utilizes a paralle
 ## 4. Migration Progress Tracker
 
 ### Phase 1: Vault Modernization (GCP KMS)
-- [ ] Provision GCP KMS KeyRing and CryptoKey via Terraform.
-- [ ] Bind GCP Service Account to `cloudkms.cryptoKeyEncrypterDecrypter`.
-- [ ] Update `vault.hcl` with the `seal "gcpckms"` configuration block.
-- [ ] Execute Vault migration command.
-- [ ] Validate automated unseal upon container restart.
-- [ ] Purge `Unseal-Vault.Jenkinsfile` from codebase.
+- [x] Provision GCP KMS KeyRing and CryptoKey via Terraform.
+- [x] Bind GCP Service Account to `cloudkms.cryptoKeyEncrypterDecrypter`.
+- [x] Update `vault.hcl` with the `seal "gcpckms"` configuration block.
+- [x] Execute Vault migration command.
+- [x] Validate automated unseal upon container restart.
+- [x] Purge `Unseal-Vault.Jenkinsfile` from codebase.
 
 ### Phase 2: CI/CD Infrastructure
-- [ ] Deploy `github-actions-runner` container in `services/core`.
-- [ ] Provision generic `github-actions` Vault AppRole (Read-Only).
-- [ ] Inject `ROLE_ID`, `SECRET_ID`, and `PI_SSH_KEY` into GitHub Repository Secrets.
+- [x] Deploy `github-actions-runner` container in `services/core`.
+- [x] Provision generic `github-actions` Vault AppRole (Read-Only).
+- [x] Inject `ROLE_ID`, `SECRET_ID`, and `PI_SSH_KEY` into GitHub Repository Secrets.
 
 ### Phase 3: Project Cutover
 - [x] **Silicon Valley Trail:** Map `Jenkinsfile` & `Jenkinsfile.deploy` ➡️ `.github/workflows/`.
