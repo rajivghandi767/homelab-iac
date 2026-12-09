@@ -4,7 +4,7 @@
 
 # 1. Enable the KMS API
 resource "google_project_service" "kms_api" {
-  project            = "homelab-iac-rajiv"
+  project            = var.gcp_project_id
   service            = "cloudkms.googleapis.com"
   disable_on_destroy = false
 }
@@ -13,7 +13,7 @@ resource "google_project_service" "kms_api" {
 resource "google_service_account" "vault_kms_sa" {
   account_id   = "vault-kms-unseal"
   display_name = "Service Account for Vault Auto-Unseal"
-  project      = "homelab-iac-rajiv"
+  project      = var.gcp_project_id
 }
 
 # 3. Create the KeyRing
@@ -21,7 +21,7 @@ resource "google_service_account" "vault_kms_sa" {
 resource "google_kms_key_ring" "vault_keyring" {
   name     = "homelab-vault-keyring"
   location = "global"
-  project  = "homelab-iac-rajiv"
+  project  = var.gcp_project_id
 
   depends_on = [google_project_service.kms_api]
 }
@@ -33,7 +33,7 @@ resource "google_kms_crypto_key" "vault_cryptokey" {
   purpose  = "ENCRYPT_DECRYPT"
 
   # Optional: Automatically rotate the encryption key every 90 days
-  rotation_period = "7776000s"
+  rotation_period = var.kms_rotation_period
 
   lifecycle {
     prevent_destroy = true

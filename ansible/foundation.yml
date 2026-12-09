@@ -6,17 +6,11 @@
     - group_vars/all/config.yml
   vars:
     ansible_python_interpreter: /usr/bin/python3
-    
-    # --- GLOBAL CONSTANTS (Single Source of Truth) ---
-    base_dir: "/opt/homelab-iac"
     docker_data_root: "/mnt/dockerdata"
-    sys_user: "dietpi"
-    sys_group: "dietpi"
 
     # --- SWAP CONSTANTS ---
     new_swap_file: "/mnt/media/swapfile"
     new_swap_size_mb: 4096
-    old_swap_file: "/var/swap"
 
   tasks:
     - name: Update apt cache and install essential dependencies
@@ -87,7 +81,7 @@
         # 0755: Required for the unprivileged dietpi user to traverse down to the apps directory
         - { path: '{{ base_dir }}' } 
         - { path: '{{ base_dir }}/services' } 
-        - { path: '{{ base_dir }}/services/apps', owner: '{{ sys_user }}', group: '{{ sys_group }}' } 
+        - { path: '{{ base_dir }}/services/apps', owner: '{{ system_user }}', group: '{{ system_user }}' } 
         
         # 0700: Strict lockdown for secrets, scripts, and backups. Only root can read/execute/traverse.
         - { path: '{{ base_dir }}/secrets', mode: '0700' }
@@ -201,19 +195,37 @@
 
     # --- 4. SWAP AND LOG OPTIMIZATION ---
     - name: Update DietPi configuration for swap size
-      lineinfile:
+      ansible.builtin.lineinfile:
         path: /boot/dietpi.txt
         regexp: '^AUTO_SETUP_SWAPFILE_SIZE='
         line: 'AUTO_SETUP_SWAPFILE_SIZE={{ new_swap_size_mb }}'
+      register: swap_size_cfg
 
     - name: Update DietPi configuration for swap location
-      lineinfile:
+      ansible.builtin.lineinfile:
         path: /boot/dietpi.txt
         regexp: '^AUTO_SETUP_SWAPFILE_LOCATION='
         line: 'AUTO_SETUP_SWAPFILE_LOCATION={{ new_swap_file }}'
+      register: swap_loc_cfg
 
-    - name: Apply DietPi native swap configuration
-      command: /boot/dietpi/func/dietpi-set_swapfile {{ new_swap_size_mb }} {{ new_swap_file }}
+    - name: Check target swapfile metadata
+      ansible.builtin.stat:
+        path: "{{ new_swap_file }}"
+      register: swapfile_stat
+
+    - name: Inspect active swap devices
+      ansible.builtin.command: swapon --show=NAME --noheadings
+      register: active_swap
+      changed_when: false
+
+    - name: Apply DietPi native swap configuration when absent, resized, or inactive
+      ansible.builtin.command: /boot/dietpi/func/dietpi-set_swapfile {{ new_swap_size_mb }} {{ new_swap_file }}
+      when: >-
+        swap_size_cfg.changed
+        or swap_loc_cfg.changed
+        or not swapfile_stat.stat.exists
+        or (swapfile_stat.stat.size | default(0)) != (new_swap_size_mb | int * 1048576)
+        or (new_swap_file not in active_swap.stdout_lines)
 
   handlers:
     - name: Restart Docker

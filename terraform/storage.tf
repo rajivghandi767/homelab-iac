@@ -1,6 +1,6 @@
 resource "google_storage_bucket" "homelab_backups" {
   name          = var.backup_bucket_name
-  location      = "US"
+  location      = var.backup_bucket_location
   force_destroy = false # Prevent accidental deletion if bucket has data
 
   uniform_bucket_level_access = true
@@ -13,7 +13,7 @@ resource "google_storage_bucket" "homelab_backups" {
   # 2. Lifecycle: Automatically delete old backups to save money
   lifecycle_rule {
     condition {
-      age = 30 # Delete objects older than 30 days
+      age = var.backup_retention_days
     }
     action {
       type = "Delete"
@@ -36,7 +36,7 @@ output "backup_bucket_url" {
 resource "google_service_account" "backup_uploader" {
   account_id   = "homelab-backup-uploader"
   display_name = "Homelab Backup Uploader (Write-Only)"
-  project      = "homelab-iac-rajiv"
+  project      = var.gcp_project_id
 }
 
 resource "google_storage_bucket_iam_member" "backup_uploader" {
@@ -49,7 +49,7 @@ resource "google_storage_bucket_iam_member" "backup_uploader" {
 resource "google_service_account" "backup_restorer" {
   account_id   = "homelab-backup-restorer"
   display_name = "Homelab Backup Restorer (Read-Only)"
-  project      = "homelab-iac-rajiv"
+  project      = var.gcp_project_id
 }
 
 resource "google_storage_bucket_iam_member" "backup_restorer" {
@@ -71,14 +71,14 @@ output "backup_restorer_service_account" {
 # --- GCP SECRET MANAGER DATA BLOCKS ---
 
 data "google_secret_manager_secret_version" "cf_token" {
-  project = "homelab-iac-rajiv"
+  project = var.gcp_project_id
   secret  = "cloudflare_api_token"
   version = "latest"
 }
 
 
 data "google_secret_manager_secret_version" "local_ip" {
-  project = "homelab-iac-rajiv"
+  project = var.gcp_project_id
   secret  = "local_network_ip"
   version = "latest"
 }

@@ -41,3 +41,16 @@ fi
 if [ -n "${SVT_PROD_DB_USER:-}" ]; then
     create_catalog "$SVT_PROD_DB_USER" "$SVT_PROD_DB_PASSWORD" "$SVT_PROD_DB_NAME"
 fi
+
+# --- LEAST-PRIVILEGE MONITORING ROLE ---
+if [ -n "${POSTGRES_EXPORTER_USER:-}" ] && [ -n "${POSTGRES_EXPORTER_PASSWORD:-}" ]; then
+    echo "  Creating Monitoring Role: $POSTGRES_EXPORTER_USER"
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "${POSTGRES_DB:-postgres}" \
+        -v "user=${POSTGRES_EXPORTER_USER}" \
+        -v "pass=${POSTGRES_EXPORTER_PASSWORD}" \
+        -v "db=${POSTGRES_DB:-postgres}" <<-'EOSQL'
+        CREATE USER :"user" WITH PASSWORD :'pass';
+        GRANT pg_monitor TO :"user";
+        GRANT CONNECT ON DATABASE :"db" TO :"user";
+EOSQL
+fi

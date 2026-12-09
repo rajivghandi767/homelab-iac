@@ -6,10 +6,6 @@
     - group_vars/all/config.yml
     - group_vars/all/secrets.yml
 
-  vars:
-    # --- GLOBAL CONSTANTS (Single Source of Truth) ---
-    base_dir: "/opt/homelab-iac"
-
   tasks:
     # --- TIER 1: Network & Ingress ---
     - name: Tier 1 | Boot Core Networking (Nginx, Pihole)
@@ -64,7 +60,13 @@
           changed_when: false 
 
         - name: Pipe SQL dump into running Postgres container
-          shell: "cat {{ base_dir }}/backups/downloads/postgres_logical.sql | docker exec -i postgres-core psql -U {{ postgres_root_user }}"
+          ansible.builtin.shell: >-
+            set -o pipefail &&
+            docker exec -i postgres-core
+            psql -v ON_ERROR_STOP=1 -U {{ postgres_root_user | quote }} -d {{ postgres_root_db_name | quote }}
+            < {{ (base_dir ~ '/backups/downloads/postgres_logical.sql') | quote }}
+          args:
+            executable: /bin/bash
           no_log: "{{ not (show_secrets | default(false) | bool) }}"
           
         - name: Cleanup remote SQL files
@@ -74,6 +76,42 @@
           loop:
             - "{{ base_dir }}/backups/downloads/postgres_logical.tar.gz"
             - "{{ base_dir }}/backups/downloads/postgres_logical.sql"
+
+    # --- TIER 3.6: Least-Privilege Monitoring Role ---
+    - name: Tier 3.6 | Wait for Postgres readiness before role provisioning
+      ansible.builtin.command: docker exec postgres-core pg_isready -U {{ postgres_root_user }} -d {{ postgres_root_db_name }}
+      register: pg_monitor_ready
+      until: pg_monitor_ready.rc == 0
+      retries: 10
+      delay: 3
+      changed_when: false
+
+    - name: Tier 3.6 | Ensure least-privilege pg_monitor role for postgres-exporter
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - -i
+          - postgres-core
+          - psql
+          - -v
+          - ON_ERROR_STOP=1
+          - -U
+          - "{{ postgres_root_user }}"
+          - -d
+          - "{{ postgres_root_db_name }}"
+      args:
+        stdin: |
+          \set exp_user {{ postgres_exporter_user }}
+          \set exp_pass {{ postgres_exporter_password }}
+          \set exp_db {{ postgres_root_db_name }}
+          SELECT format('CREATE ROLE %I WITH LOGIN PASSWORD %L', :'exp_user', :'exp_pass')
+          WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'exp_user')\gexec
+          ALTER ROLE :"exp_user" WITH LOGIN PASSWORD :'exp_pass';
+          GRANT pg_monitor TO :"exp_user";
+          GRANT CONNECT ON DATABASE :"exp_db" TO :"exp_user";
+      no_log: "{{ not (show_secrets | default(false) | bool) }}"
+      changed_when: false
 
     # --- TIER 4: Control Plane, Observability, & Media ---
     - name: Tier 4 | Boot Control Plane

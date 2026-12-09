@@ -1,12 +1,12 @@
 data "cloudflare_zone" "main" {
-  name = "rajivwallace.com"
+  name = var.domain_name
 }
 
 # 1. The Anchor: Root Record
 resource "cloudflare_record" "root" {
   zone_id = data.cloudflare_zone.main.id
   name    = "@"
-  content = "ddns.rajivwallace.com"
+  content = var.ddns_target
   type    = "CNAME"
   proxied = true
 }
@@ -15,19 +15,19 @@ resource "cloudflare_record" "root" {
 resource "cloudflare_record" "public_services" {
   for_each = toset([
     "www",
-    "portfolio-api", 
-    "trivia", 
+    "portfolio-api",
+    "trivia",
     "trivia-api",
     "prop-ferry",
-    "prop-ferry-api",  
-    "svt", 
+    "prop-ferry-api",
+    "svt",
     "svt-api",
     "jellyfin"
   ])
-  
+
   zone_id = data.cloudflare_zone.main.id
   name    = each.key
-  content = "ddns.rajivwallace.com"
+  content = var.ddns_target
   type    = "CNAME"
   proxied = true
 }
@@ -36,24 +36,24 @@ resource "cloudflare_record" "public_services" {
 resource "cloudflare_record" "unproxied_public_services" {
   zone_id = data.cloudflare_zone.main.id
   name    = "vpn"
-  content = "ddns.rajivwallace.com"
+  content = var.ddns_target
   type    = "CNAME"
   proxied = false
 }
 
-# 3. Local Services (Your internal LAN infrastructure)
+# 4. Local Services (Your internal LAN infrastructure)
 resource "cloudflare_record" "local_services" {
   for_each = toset([
-    "vault", 
-    "portainer", 
-    "nginx", 
-    "pgadmin", 
-    "unifi", 
-    "redis", 
-    "alertmanager", 
-    "cadvisor", 
-    "grafana", 
-    "pihole", 
+    "vault",
+    "portainer",
+    "nginx",
+    "pgadmin",
+    "unifi",
+    "redis",
+    "alertmanager",
+    "cadvisor",
+    "grafana",
+    "pihole",
     "prometheus",
   ])
 

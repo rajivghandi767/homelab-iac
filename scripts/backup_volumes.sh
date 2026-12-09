@@ -4,9 +4,13 @@ set -euo pipefail
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin"
 
 # --- Core Parameters ---
-BASE_DIR="/opt/homelab-iac"
-GCS_BUCKET_NAME="homelab-backups-rajiv-wallace"
-GCS_BUCKET="gs://${GCS_BUCKET_NAME}"
+readonly BASE_DIR="/opt/homelab-iac"
+readonly TMPFS_SIZE="1536M"
+readonly CURL_TIMEOUT_SECONDS=10
+readonly DISCORD_COLOR_ERROR=16711680
+readonly DISCORD_COLOR_SUCCESS=65280
+readonly ERROR_LOG_TAIL_LINES=5
+DEFAULT_GCS_BUCKET_NAME="homelab-backups-rajiv-wallace"
 
 # ENFORCE STRICT FILE CREATION MASK
 umask 077
@@ -47,6 +51,9 @@ source "$GLOBAL_SECRETS"
 # shellcheck source=/dev/null
 source "$POSTGRES_SECRETS"
 
+GCS_BUCKET_NAME="${GCS_BUCKET_NAME:-$DEFAULT_GCS_BUCKET_NAME}"
+GCS_BUCKET="gs://${GCS_BUCKET_NAME}"
+
 if [ -z "${GCS_SA_KEY_JSON:-}" ] || [ -z "${BACKUP_AGE_RECIPIENT:-}" ] || [ -z "${POSTGRES_ROOT_USER:-}" ]; then
     log_event "FATAL" "Missing required backup environment variables (GCS_SA_KEY_JSON, BACKUP_AGE_RECIPIENT, or POSTGRES_ROOT_USER)."
     exit 1
@@ -75,22 +82,22 @@ cleanup_and_alert() {
         if [ "$exit_code" -ne 0 ]; then
             log_event "ERROR" "Backup pipeline encountered a fatal error (rc=${exit_code}) after ${duration_minutes}m ${duration_seconds}s."
             local error_snippet
-            error_snippet=$(tail -n 5 "${BASE_DIR}/backups/logs/homelab_backup.log" 2>/dev/null | awk '{gsub(/["\\]/,"\\\\&"); printf "%s\\n", $0}')
-            curl -s --max-time 10 -H "Content-Type: application/json" -X POST -d "{
+            error_snippet=$(tail -n "$ERROR_LOG_TAIL_LINES" "${BASE_DIR}/backups/logs/homelab_backup.log" 2>/dev/null | awk '{gsub(/["\\]/,"\\\\&"); printf "%s\\n", $0}')
+            curl -s --max-time "$CURL_TIMEOUT_SECONDS" -H "Content-Type: application/json" -X POST -d "{
               \"embeds\": [{
                 \"title\": \"🚨 Backup Failed (${HOSTNAME})\",
                 \"description\": \"The backup script exited prematurely (prefix: ${RUN_PREFIX}). \\n\\n**Last Output:**\\n\`\`\`\\n${error_snippet}\`\`\`\",
-                \"color\": 16711680,
+                \"color\": ${DISCORD_COLOR_ERROR},
                 \"timestamp\": \"${timestamp}\"
               }]
             }" "$BACKUP_DISCORD_WEBHOOK_URL" >/dev/null || true
         else
             log_event "INFO" "Backup pipeline executed successfully (prefix=${RUN_PREFIX}) in ${duration_minutes}m ${duration_seconds}s."
-            curl -s --max-time 10 -H "Content-Type: application/json" -X POST -d "{
+            curl -s --max-time "$CURL_TIMEOUT_SECONDS" -H "Content-Type: application/json" -X POST -d "{
               \"embeds\": [{
                 \"title\": \"✅ Backup Complete (${HOSTNAME})\",
                 \"description\": \"All Docker volumes and databases encrypted with age and uploaded to \`${RUN_PREFIX}/\` in ${duration_minutes}m ${duration_seconds}s.\",
-                \"color\": 65280,
+                \"color\": ${DISCORD_COLOR_SUCCESS},
                 \"timestamp\": \"${timestamp}\"
               }]
             }" "$BACKUP_DISCORD_WEBHOOK_URL" >/dev/null || true
@@ -111,8 +118,8 @@ mkdir -p -m 0700 "$BACKUP_ROOT"
 mkdir -p -m 0700 "$DOWNLOAD_ROOT"
 
 if ! mountpoint -q "$BACKUP_ROOT"; then
-    log_event "INFO" "Attempting to mount 1.5GB tmpfs partition to $BACKUP_ROOT to preserve flash memory health."
-    if ! mount -t tmpfs -o size=1536M tmpfs "$BACKUP_ROOT"; then
+    log_event "INFO" "Attempting to mount ${TMPFS_SIZE} tmpfs partition to $BACKUP_ROOT to preserve flash memory health."
+    if ! mount -t tmpfs -o "size=${TMPFS_SIZE}" tmpfs "$BACKUP_ROOT"; then
         log_event "WARN" "tmpfs mounting failed. Spawning staging area directly on physical disk instead."
     fi
 fi
