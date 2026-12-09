@@ -53,3 +53,6 @@ svt_prod_db_name: "svt-prod"
 pihole_dns_1: "127.0.0.1"
 pihole_dns_2: "9.9.9.9"
 maxdbdays: "1"
+
+# --- Backup Encryption (asymmetric age; public recipient only, safe to commit) ---
+backup_age_recipient: "age1e2p9962sv2yfcfmwv7lp25lcxyufy8dkut8ft9ujhzwmdp6a9fmsfgasg0"

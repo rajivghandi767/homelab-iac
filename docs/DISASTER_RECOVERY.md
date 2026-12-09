@@ -5,15 +5,15 @@ This infrastructure treats the Target Node as ephemeral. In the event of total h
 ## 💾 Automated Backup Pipeline
 
 A root-level cron job executes `backup_volumes.sh` weekly. This pipeline ensures zero-data loss through the following mechanisms:
-1. **Serialization:** Target containers are gracefully stopped while `pigz` streams a highly compressed archive of the Docker volume across multiple CPU cores.
+1. **Serialization:** Multi-volume services are grouped so each container is gracefully stopped once while `tar | pigz | age` streams compressed, asymmetrically encrypted archives directly across all 4 CPU cores without staging unencrypted tarballs on disk.
 
 2. **Logical Dumps:** Executes a `pg_dumpall` on the central Postgres engine to capture all application schemas and data.
 
-3. **Encryption:** All archives are locally encrypted using GPG and a secure passphrase.
+3. **Asymmetric Encryption (`age`):** Archives are encrypted on the Raspberry Pi using **only** the public X25519 recipient (`backup_age_recipient` in `config.yml`). The private decryption identity (`backup_age_identity`) lives exclusively in Ansible Vault and never touches the Pi.
 
-4. **Offsite Replication:** Encrypted archives are securely pushed to the Terraform-provisioned GCS bucket. 
+4. **Least-Privilege Offsite Replication:** Encrypted `.tar.gz.age` archives are uploaded once per run to a unique timestamped prefix (`gs://<bucket>/YYYY-MM-DD_HHMMSS/`) using a write-only GCS Service Account (`homelab-backup-uploader`, `roles/storage.objectCreator`). Even if the Pi were compromised, it cannot read, list, overwrite, or delete historical backups.
 
-5. **Alerting:** Pushes a final status payload (Success/Failure) directly to a dedicated Discord channel, providing daily operational peace of mind without requiring manual log audits.
+5. **Alerting:** Pushes a final status payload (Success/Failure) directly to a dedicated Discord channel, providing operational peace of mind without requiring manual log audits.
 
 ---
 
@@ -21,9 +21,10 @@ A root-level cron job executes `backup_volumes.sh` weekly. This pipeline ensures
 
 The backup and recovery topology is designed around two core priorities: zero-trust credential hygiene and minimal cloud operating costs:
 
-* **Zero-Trust Push Restore:** The restore playbook streams encrypted archives to the Control Node (Macbook) for local decryption before pushing unencrypted payloads to the Target Node over SSH. All temporary decrypted staging files are immediately shredded locally. While this introduces an extra network hop (GCS $\rightarrow$ Mac $\rightarrow$ Pi) compared to pulling directly on the server, it guarantees the edge node **never** holds the master GPG decryption key or GCP service account credentials. If the physical hardware is ever compromised or stolen, no cloud keys or backup secrets exist on the machine.
-* **Cold Storage vs. Hot Standby:** Backups use weekly compressed volume archives and logical dumps (`pg_dumpall`) uploaded to GCS Coldline. This keeps cloud hosting costs under $1.00/month and eliminates the continuous CPU, memory, and bandwidth overhead of streaming replication. While this accepts an RPO of up to 7 days for database data, our workloads are largely static portfolios or feed from idempotent data pipelines that automatically regenerate dynamic state.
-* **Parallel Multi-Core Compression:** Volume backups use `pigz` to compress data across all 4 ARM Cortex-A72 cores in parallel. This spikes CPU utilization briefly to 100%, but shrinks compression times from several minutes down to under 30 seconds, minimizing the window that database writes are locked. The job runs at 12:00 AM Monday when traffic is negligible.
+* **Asymmetric Encryption + Split GCS IAM:** The Raspberry Pi holds only a public `age` recipient (`age1...`) and a write-only `roles/storage.objectCreator` service account (`homelab-backup-uploader`). Decryption and bucket reads require `backup_age_identity` and the read-only `roles/storage.objectViewer` service account (`homelab-backup-restorer`), both encrypted inside Ansible Vault and materialized only into ephemeral `0600` tempfiles on the Control Node during `restore.yml` (guaranteed deleted in `always:`).
+* **Zero-Trust Push Restore:** The restore playbook auto-discovers the newest timestamped backup prefix in GCS (or uses `-e backup_prefix=YYYY-MM-DD_HHMMSS`), streams encrypted archives to an ephemeral directory on the Control Node for local `age` decryption, pushes unencrypted payloads to the Target Node over SSH, and removes all temporary files in an `always:` block.
+* **Cold Storage vs. Hot Standby:** Backups use weekly compressed volume archives and logical dumps (`pg_dumpall`) uploaded to GCS. This keeps cloud hosting costs minimal and eliminates the continuous CPU, memory, and bandwidth overhead of streaming replication.
+* **Streaming Multi-Core Compression:** Volume backups pipe `docker run ... alpine tar -cf - | pigz | age` directly on the host, avoiding mid-backup `apk add` downloads, halving tmpfs staging footprint, and minimizing container stop windows.
 
 ---
 
@@ -35,7 +36,7 @@ The backup and recovery topology is designed around two core priorities: zero-tr
 You must first recreate the control environment.
 ```bash
 # 1. Install CLI tools (Note: Google Cloud CLI is distributed as a Homebrew Cask)
-brew install terraform ansible gnupg
+brew install terraform ansible age
 brew install --cask gcloud-cli
 
 # 2. Install required Ansible collections and Python dependencies
@@ -52,29 +53,28 @@ Because this repository stores encrypted secrets directly in version control (`a
    chmod 600 ~/.ansible_vault_pass
    ```
 
-2. **Automated Credential Materialization:** When you execute the restore playbook in Phase 3, Ansible automatically decrypts `secrets.yml`, extracts your Google Cloud Service Account credentials (`gcs_sa_key_json`), and materializes `secrets/gcp-credentials.json` on the Control Node with `0600` permissions. No manual GCP key downloads or environment variable exports are required.
-
-> [!NOTE]
-> **Emergency GCP Key Fallback:** If you ever need to manually rotate or override the backup service account key, download a new JSON key from the Google Cloud Console (IAM & Admin $\rightarrow$ Service Accounts), save it directly to `secrets/gcp-credentials.json` (`chmod 600`), and update `gcs_sa_key_json` in `secrets.yml`.
+2. **Automated Ephemeral Credentials:** When you execute `restore.yml` in Phase 3, Ansible automatically decrypts `secrets.yml` and materializes `gcs_restorer_sa_key_json` (read-only GCS SA) and `backup_age_identity` (private decryption key) inside an ephemeral `0700` temp directory on the Control Node, deleting them unconditionally in `always:`.
 
 ### Phase 3: Execute the Zero-Trust Restore Playbook
-The restore process is governed by a **Zero-Trust Strategy**. To protect the Target Node from handling decryption keys directly, all decryption occurs locally on your new Control Node before data is securely pushed to the server over SSH.
+The restore process is governed by a **Zero-Trust Strategy**. To protect the Target Node from handling decryption keys or bucket-read credentials directly, all downloads and `age` decryption occur locally on your Control Node before data is securely pushed to the server over SSH.
 
 1. **Run the Restore Playbook:**
 ```bash
    cd ansible
    ansible-playbook -i inventory/hosts.ini restore.yml
+   # Or target a specific snapshot:
+   ansible-playbook -i inventory/hosts.ini restore.yml -e backup_prefix=2026-12-09_000000
    ```
    **What Happens Automatically:**
-   * Ansible authenticates with GCS and pulls the encrypted `.tar.gz.gpg` files to a secure local staging directory.
+   * Ansible authenticates with GCS using `homelab-backup-restorer` (`roles/storage.objectViewer`), auto-discovers the newest `YYYY-MM-DD_HHMMSS` backup prefix, and pulls the encrypted `.tar.gz.age` files into an ephemeral local staging directory.
 
-   * The archives are locally decrypted using your Vault-stored GPG passphrase.
+   * The archives are locally decrypted using `age` and your Vault-stored `backup_age_identity`.
 
    * Unencrypted archives are pushed to the Target Node over SSH.
 
    * Docker ephemeral containers (`alpine`) mount the volumes and extract the raw data directly into the named volumes.
 
-   * The Control Node aggressively shreds and deletes all local decrypted staging files.
+   * The Control Node unconditionally deletes the ephemeral staging directory, keys, and decrypted archives in `always:`.
 
 ### Phase 4: Tier 3.5 Database Rehydration
 Once the raw volumes are in place, boot the infrastructure:

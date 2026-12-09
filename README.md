@@ -7,7 +7,7 @@ Welcome to my infrastructure repository. This project is a fully automated, secu
 This project was built to transition a manual home networking setup into a resilient, production-ready environment. Key achievements include:
 * **100% Declarative Infrastructure:** Eliminated configuration drift by managing 8+ containerized backend services, DNS records, and cloud storage buckets using **Ansible** and **Terraform**.
 
-* **Zero-Trust Disaster Recovery:** Engineered an automated, encrypted weekly backup pipeline using `pigz`, GPG, and Google Cloud Storage (GCS) that allows for full bare-metal recovery with zero data loss.
+* **Zero-Trust Disaster Recovery:** Engineered an automated, asymmetrically encrypted weekly backup pipeline using `pigz`, `age`, and write-only Google Cloud Storage (GCS) service accounts that allows for full bare-metal recovery with zero data loss.
 
 * **FinOps & Resource Efficiency:** Architected an enterprise-grade CI/CD and observability pipeline using 100% Free and Open Source Software (FOSS). The entire cloud footprint operates at near-zero cost (~$0.05 to $1.00/month for GCS encrypted backups, and ~$12/year for the custom domain).
 
@@ -70,7 +70,7 @@ The repository is organized by lifecycle boundaries to prevent state drift and s
 │   ├── 🧱 foundation.yml       # Provisions base OS and dependencies
 │   └── 🚑 restore.yml          # Zero-trust disaster recovery pipeline
 ├── 📚 docs/                    # Architectural and operational documentation
-├── 📜 scripts/                 # Bash utilities (backup_volumes.sh)
+├── 📜 scripts/                 # Backup & write-only GCS upload utilities (backup_volumes.sh, gcs_upload.py)
 ├── 🐳 services/                # Docker Compose definitions (The Stack)
 │   ├── 📦 apps/                # External application workloads
 │   ├── ⚙️ core/                # GitHub Actions, Nginx, Pihole, Vault, UniFi

@@ -40,23 +40,17 @@ resource "google_kms_crypto_key" "vault_cryptokey" {
   }
 }
 
-# 5. Grant the Vault Service Account permissions to use the key
-resource "google_kms_crypto_key_iam_binding" "vault_kms_binding" {
+# 5. Grant the Vault Service Account permissions to use the key (additive iam_member)
+resource "google_kms_crypto_key_iam_member" "vault_kms_encrypter_decrypter" {
   crypto_key_id = google_kms_crypto_key.vault_cryptokey.id
   role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
-
-  members = [
-    "serviceAccount:${google_service_account.vault_kms_sa.email}"
-  ]
+  member        = "serviceAccount:${google_service_account.vault_kms_sa.email}"
 }
 
-resource "google_kms_crypto_key_iam_binding" "vault_kms_viewer_binding" {
+resource "google_kms_crypto_key_iam_member" "vault_kms_viewer" {
   crypto_key_id = google_kms_crypto_key.vault_cryptokey.id
   role          = "roles/cloudkms.viewer"
-
-  members = [
-    "serviceAccount:${google_service_account.vault_kms_sa.email}"
-  ]
+  member        = "serviceAccount:${google_service_account.vault_kms_sa.email}"
 }
 
 # Output the Service Account email so we know which one to generate a JSON key for
