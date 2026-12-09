@@ -39,11 +39,11 @@ groups:
           severity: critical
         annotations:
           summary: "Docker Data Partition < 10% Free"
-          description: "Jenkins workspaces or Postgres databases are filling up the partition."
+          description: "Docker volumes, container layers, or Postgres databases are filling up /mnt/dockerdata."
 
       # 5. Generic High Container Memory (Warning)
       - alert: HighMemoryUsage
-        expr: container_memory_usage_bytes{name!=""} / container_spec_memory_limit_bytes > 0.85
+        expr: (container_memory_usage_bytes{name!=""} / container_spec_memory_limit_bytes > 0.85) and (container_spec_memory_limit_bytes > 0)
         for: 5m
         labels:
           severity: warning
@@ -60,3 +60,13 @@ groups:
         annotations:
           summary: "Host Memory < 15% Free"
           description: "The Raspberry Pi has less than 15% of its total 8GB RAM available. OOM risk is increasing."
+
+      # 7. HashiCorp Vault Sealed (Critical)
+      - alert: VaultSealed
+        expr: vault_core_unsealed == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "HashiCorp Vault is SEALED"
+          description: "Vault has been sealed for > 1 minute. GCP KMS auto-unseal may have failed; deployments and secret reads are blocked."

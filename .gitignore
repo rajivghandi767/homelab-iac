@@ -4,6 +4,8 @@
 # API Keys, JSON Service Accounts, and localized environment files
 secrets/
 gcp-credentials.json
+gcp-kms.json
+services/core/vault/config/vault.hcl
 *.pem
 *.key
 *.enc

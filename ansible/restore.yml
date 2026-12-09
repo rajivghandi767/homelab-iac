@@ -1,17 +1,19 @@
 ---
-- name: Layer 2 - Zero-Trust Restore Data Strategies
+- name: Layer 2 - Zero-Trust Restore Data Strategies (Asymmetric age + Read-Only GCS SA)
   hosts: metal
   become: yes
   vars_files:
+    - group_vars/all/config.yml
     - group_vars/all/secrets.yml
 
   vars:
     # --- GLOBAL CONSTANTS (Single Source of Truth) ---
     base_dir: "/opt/homelab-iac"
-    local_staging_dir: "/tmp/homelab_backups_staging"
     remote_backup_dir: "{{ base_dir }}/backups/downloads"
-    gcp_credentials_path: "../secrets/gcp-credentials.json"
-    
+    age_bin: "age"
+    # Optional override: ansible-playbook restore.yml -e backup_prefix=2026-12-09_000000
+    backup_prefix: ""
+
     restore_map:
       - { file: "vault_data", volume: "vault_data", type: "volume" }
       - { file: "npm_data", volume: "npm_data", type: "volume" }
@@ -27,93 +29,182 @@
 
       - { file: "postgres_logical", volume: "none", type: "sql" }
 
-  pre_tasks:
-    - name: Ensure secure local staging directory exists on Control Node
-      delegate_to: localhost
-      become: no
-      file:
-        path: "{{ local_staging_dir }}"
-        state: directory
-        mode: '0700'
-
-    - name: Ensure local secrets directory exists on Control Node
-      delegate_to: localhost
-      become: no
-      file:
-        path: "../secrets"
-        state: directory
-        mode: '0700'
-
-    - name: Materialize GCP credentials from Vault if missing
-      delegate_to: localhost
-      become: no
-      copy:
-        content: "{{ gcs_sa_key_json }}"
-        dest: "{{ gcp_credentials_path }}"
-        mode: '0600'
-        force: no
-      no_log: "{{ not (show_secrets | default(false) | bool) }}"
-
   tasks:
-    - name: Secure Retrieval and Decryption (Executed on Control Node)
-      delegate_to: localhost
-      become: no
+    - name: Execute Zero-Trust Download, Local Asymmetric Decryption & Volume Injection
       block:
-        - name: Download Encrypted Backups from GCS
-          google.cloud.gcp_storage_object:
-            action: download
-            bucket: "{{ gcs_bucket_name }}"
-            src: "latest/{{ item.file }}.tar.gz.gpg"
-            dest: "{{ local_staging_dir }}/{{ item.file }}.tar.gz.gpg"
-            project: "{{ gcp_project_id }}"
-            auth_kind: serviceaccount
-            service_account_file: "{{ gcp_credentials_path }}" 
-          loop: "{{ restore_map }}"
+        - name: Create ephemeral local staging directory (0700)
+          delegate_to: localhost
+          become: no
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: homelab-restore-
+          register: local_staging_dir
 
-        - name: Decrypt Backups Locally
-          shell: |
-            gpg --batch --yes --passphrase "{{ backup_encryption_passphrase }}" \
-            -o {{ local_staging_dir }}/{{ item.file }}.tar.gz \
-            -d {{ local_staging_dir }}/{{ item.file }}.tar.gz.gpg
-          args:
-            creates: "{{ local_staging_dir }}/{{ item.file }}.tar.gz"
+        - name: Materialize ephemeral read-only GCS Restorer SA credentials (0600)
+          delegate_to: localhost
+          become: no
+          ansible.builtin.copy:
+            content: "{{ gcs_restorer_sa_key_json }}"
+            dest: "{{ local_staging_dir.path }}/gcs-restorer.json"
+            mode: '0600'
+          no_log: "{{ not (show_secrets | default(false) | bool) }}"
+
+        - name: Materialize ephemeral age private identity from Ansible Vault (0600)
+          delegate_to: localhost
+          become: no
+          ansible.builtin.copy:
+            content: "{{ backup_age_identity }}"
+            dest: "{{ local_staging_dir.path }}/age.key"
+            mode: '0600'
+          no_log: "{{ not (show_secrets | default(false) | bool) }}"
+
+        - name: Auto-discover latest backup prefix in GCS when backup_prefix is omitted
+          delegate_to: localhost
+          become: no
+          when: backup_prefix | length == 0
+          ansible.builtin.command:
+            argv:
+              - "{{ ansible_playbook_python }}"
+              - -c
+              - |
+                import re, sys
+                from google.oauth2 import service_account
+                from google.auth.transport.requests import AuthorizedSession
+
+                creds = service_account.Credentials.from_service_account_file(
+                    sys.argv[1],
+                    scopes=["https://www.googleapis.com/auth/devstorage.read_only"],
+                )
+                session = AuthorizedSession(creds)
+                bucket = sys.argv[2]
+                url = f"https://storage.googleapis.com/storage/v1/b/{bucket}/o"
+                params = {"delimiter": "/"}
+                prefixes = []
+                while True:
+                    resp = session.get(url, params=params, timeout=30)
+                    resp.raise_for_status()
+                    data = resp.json()
+                    for p in data.get("prefixes", []):
+                        name = p.rstrip("/")
+                        if re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{6}", name):
+                            prefixes.append(name)
+                    token = data.get("nextPageToken")
+                    if not token:
+                        break
+                    params["pageToken"] = token
+                if not prefixes:
+                    raise SystemExit("No timestamped backup prefixes (YYYY-MM-DD_HHMMSS) found in bucket.")
+                print(sorted(prefixes)[-1])
+              - "{{ local_staging_dir.path }}/gcs-restorer.json"
+              - "{{ gcs_bucket_name }}"
+          register: discovered_prefix
+          changed_when: false
+
+        - name: Resolve active backup prefix
+          ansible.builtin.set_fact:
+            resolved_backup_prefix: "{{ backup_prefix if (backup_prefix | length > 0) else discovered_prefix.stdout | trim }}"
+
+        - name: Download encrypted .tar.gz.age backups from GCS (read-only SA)
+          delegate_to: localhost
+          become: no
+          ansible.builtin.command:
+            argv:
+              - "{{ ansible_playbook_python }}"
+              - -c
+              - |
+                import sys, urllib.parse
+                from google.oauth2 import service_account
+                from google.auth.transport.requests import AuthorizedSession
+
+                creds = service_account.Credentials.from_service_account_file(
+                    sys.argv[1],
+                    scopes=["https://www.googleapis.com/auth/devstorage.read_only"],
+                )
+                session = AuthorizedSession(creds)
+                bucket, obj_name, dest = sys.argv[2], sys.argv[3], sys.argv[4]
+                encoded = urllib.parse.quote(obj_name, safe="")
+                url = f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/{encoded}?alt=media"
+                with session.get(url, stream=True, timeout=300) as resp:
+                    resp.raise_for_status()
+                    with open(dest, "wb") as fh:
+                        for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                            if chunk:
+                                fh.write(chunk)
+              - "{{ local_staging_dir.path }}/gcs-restorer.json"
+              - "{{ gcs_bucket_name }}"
+              - "{{ resolved_backup_prefix }}/{{ item.file }}.tar.gz.age"
+              - "{{ local_staging_dir.path }}/{{ item.file }}.tar.gz.age"
+          loop: "{{ restore_map }}"
+          changed_when: true
+
+        - name: Decrypt archives locally on Control Node using age private identity
+          delegate_to: localhost
+          become: no
+          ansible.builtin.command:
+            argv:
+              - "{{ age_bin }}"
+              - "-d"
+              - "-i"
+              - "{{ local_staging_dir.path }}/age.key"
+              - "-o"
+              - "{{ local_staging_dir.path }}/{{ item.file }}.tar.gz"
+              - "{{ local_staging_dir.path }}/{{ item.file }}.tar.gz.age"
           loop: "{{ restore_map }}"
           no_log: "{{ not (show_secrets | default(false) | bool) }}"
-          
-    - name: Ensure remote download directory exists securely
-      file:
-        path: "{{ remote_backup_dir }}"
-        state: directory
-        mode: '0700'
+          changed_when: true
 
-    - name: Push Decrypted Archives to the Pi over SSH
-      copy:
-        src: "{{ local_staging_dir }}/{{ item.file }}.tar.gz"
-        dest: "{{ remote_backup_dir }}/{{ item.file }}.tar.gz"
-        mode: '0600'
-      loop: "{{ restore_map }}"
+        - name: Ensure remote download directory exists securely
+          ansible.builtin.file:
+            path: "{{ remote_backup_dir }}"
+            state: directory
+            mode: '0700'
 
-    - name: Inject Data into Docker Volumes
-      shell: |
-        docker volume create {{ item.volume }}
-        docker run --rm \
-          -v {{ item.volume }}:/target \
-          -v {{ remote_backup_dir }}:/backup \
-          alpine tar -xzf /backup/{{ item.file }}.tar.gz -C /target
-      loop: "{{ restore_map }}"
-      when: item.type == 'volume'
+        - name: Push decrypted archives to Target Node over SSH
+          ansible.builtin.copy:
+            src: "{{ local_staging_dir.path }}/{{ item.file }}.tar.gz"
+            dest: "{{ remote_backup_dir }}/{{ item.file }}.tar.gz"
+            mode: '0600'
+          loop: "{{ restore_map }}"
 
-    - name: Clean up remote volume archives on the Pi
-      file:
-        path: "{{ remote_backup_dir }}/{{ item.file }}.tar.gz"
-        state: absent
-      loop: "{{ restore_map }}"
-      when: item.type == 'volume'
+        - name: Ensure target Docker volumes exist
+          community.docker.docker_volume:
+            name: "{{ item.volume }}"
+            state: present
+          loop: "{{ restore_map }}"
+          when: item.type == 'volume'
 
-  post_tasks:
-    - name: Secure Cleanup on Control Node (Shred data)
-      delegate_to: localhost
-      become: no
-      file:
-        path: "{{ local_staging_dir }}"
-        state: absent
+        - name: Inject data into Docker volumes
+          ansible.builtin.command:
+            argv:
+              - docker
+              - run
+              - --rm
+              - -v
+              - "{{ item.volume }}:/target"
+              - -v
+              - "{{ remote_backup_dir }}:/backup:ro"
+              - alpine
+              - tar
+              - -xzf
+              - "/backup/{{ item.file }}.tar.gz"
+              - -C
+              - /target
+          loop: "{{ restore_map }}"
+          when: item.type == 'volume'
+          changed_when: true
+
+        - name: Clean up remote volume archives on Target Node
+          ansible.builtin.file:
+            path: "{{ remote_backup_dir }}/{{ item.file }}.tar.gz"
+            state: absent
+          loop: "{{ restore_map }}"
+          when: item.type == 'volume'
+
+      always:
+        - name: Always wipe ephemeral local staging directory, keys, and decrypted archives
+          delegate_to: localhost
+          become: no
+          when: local_staging_dir is defined and local_staging_dir.path is defined
+          ansible.builtin.file:
+            path: "{{ local_staging_dir.path }}"
+            state: absent

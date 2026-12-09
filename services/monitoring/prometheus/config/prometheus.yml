@@ -59,7 +59,7 @@ scrape_configs:
     static_configs:
       - targets: ['postgres-exporter:9187']
 
-  # HashiCorp Vault
+  # HashiCorp Vault (unauthenticated_metrics_access enabled on internal core network)
   - job_name: 'vault'
     static_configs:
       - targets: ['vault:8200']
@@ -67,7 +67,6 @@ scrape_configs:
     params:
       format: ['prometheus']
     scrape_interval: 30s
-    bearer_token_file: /etc/prometheus/vault_token
 
   # Prometheus
   - job_name: 'prometheus'
