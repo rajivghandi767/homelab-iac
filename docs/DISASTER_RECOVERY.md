@@ -36,12 +36,12 @@ The backup and recovery topology is designed around two core priorities: zero-tr
 You must first recreate the control environment.
 ```bash
 # 1. Install CLI tools (Note: Google Cloud CLI is distributed as a Homebrew Cask)
-brew install terraform ansible age
+brew install terraform uv age
 brew install --cask gcloud-cli
 
-# 2. Install required Ansible collections and Python dependencies
+# 2. Install required Python dependencies (Ansible + GCP auth) and Ansible collections
 uv sync
-ansible-galaxy collection install -r ansible/requirements.yml
+uv run ansible-galaxy collection install -r ansible/requirements.yml
 ```
 
 ### Phase 2: Secret Zero Recovery (Ansible Vault Password)
@@ -61,9 +61,9 @@ The restore process is governed by a **Zero-Trust Strategy**. To protect the Tar
 1. **Run the Restore Playbook:**
 ```bash
    cd ansible
-   ansible-playbook -i inventory/hosts.ini restore.yml
+   uv run ansible-playbook -i inventory/hosts.ini restore.yml
    # Or target a specific snapshot:
-   ansible-playbook -i inventory/hosts.ini restore.yml -e backup_prefix=2026-12-09_000000
+   uv run ansible-playbook -i inventory/hosts.ini restore.yml -e backup_prefix=2026-12-09_000000
    ```
    **What Happens Automatically:**
    * Ansible authenticates with GCS using `homelab-backup-restorer` (`roles/storage.objectViewer`), auto-discovers the newest `YYYY-MM-DD_HHMMSS` backup prefix, and pulls the encrypted `.tar.gz.age` files into an ephemeral local staging directory.
@@ -79,7 +79,7 @@ The restore process is governed by a **Zero-Trust Strategy**. To protect the Tar
 ### Phase 4: Tier 3.5 Database Rehydration
 Once the raw volumes are in place, boot the infrastructure:
 ```bash
-ansible-playbook -i inventory/hosts.ini deploy.yml
+uv run ansible-playbook -i inventory/hosts.ini deploy.yml
 ```
 During execution, the `deploy.yml` playbook will pause at the **Tier 3.5** block. It will explicitly wait for the newly booted Postgres container to accept connections, pipe the logical SQL dump back into the database, and only then proceed to boot the applications (GitHub Actions Runners, Portainer, etc.) that rely on that data.
 

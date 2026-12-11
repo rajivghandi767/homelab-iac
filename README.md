@@ -73,10 +73,10 @@ The repository is organized by lifecycle boundaries to prevent state drift and s
 ├── 📜 scripts/                 # Backup & write-only GCS upload utilities (backup_volumes.sh, gcs_upload.py)
 ├── 🐳 services/                # Docker Compose definitions (The Stack)
 │   ├── 📦 apps/                # External application workloads
-│   ├── ⚙️ core/                # GitHub Actions, Nginx, Pihole, Vault, UniFi
+│   ├── ⚙️ core/                # GitHub Actions, Nginx, Pihole, Portainer, UniFi, Vault, Watchtower
 │   ├── 🗃️ database/            # Postgres, pgAdmin, Redis
 │   ├── 🍿 media/               # Jellyfin
-│   └── 📈 monitoring/          # Prometheus, Alertmanager, Watchtower
+│   └── 📈 monitoring/          # Prometheus, Grafana, Alertmanager, cAdvisor, Node & Postgres Exporters
 ├── ☁️ terraform/               # Cloud provisioning (GCS, Cloudflare)
 ├── 📦 pyproject.toml           # Control Node Python dependencies (Ansible, GCP Auth)
 └── 🔒 uv.lock                  # Deterministic uv lockfile

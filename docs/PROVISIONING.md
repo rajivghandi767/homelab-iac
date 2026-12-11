@@ -7,12 +7,12 @@ This guide details the steps to deploy the infrastructure from scratch. It assum
 Ensure the Control Node has the necessary IaC binaries and runtime dependencies installed:
 ```bash
 # 1. Install CLI tools (Note: Google Cloud CLI is distributed as a Homebrew Cask)
-brew install terraform ansible gnupg
+brew install terraform uv age
 brew install --cask gcloud-cli
 
-# 2. Install required Ansible collections and Python dependencies
+# 2. Install required Python dependencies (Ansible + GCP auth) and Ansible collections
 uv sync
-ansible-galaxy collection install -r ansible/requirements.yml
+uv run ansible-galaxy collection install -r ansible/requirements.yml
 ```
 
 ## 2. Infrastructure Deployment (Terraform)
@@ -37,14 +37,14 @@ Ansible provisions the base OS packages on the Target Node, establishes the stri
 
 1. **Populate Secrets:** Ensure `ansible/group_vars/all/secrets.yml` is populated and encrypted via `ansible-vault`. Ensure your vault password is saved locally at `~/.ansible_vault_pass`.
 
-2. **Provision the Foundation:** This hardens the OS, installs Docker, and creates the required folder permissions via `foundation.yml`.
+2. **Provision the Foundation:** This installs base OS packages (`age`, `curl`, `rsync`, `python3-docker`, `pigz`), configures the Docker daemon and bridge networks, and enforces host directory permissions via `foundation.yml` (assuming Docker is already installed on the Target Node).
 ```bash
    cd ansible
-   ansible-playbook -i inventory/hosts.ini foundation.yml
+   uv run ansible-playbook -i inventory/hosts.ini foundation.yml
    ```
 3. **Deploy the Stack:** This boots the containers in their required DAG order via `deploy.yml`.
 ```bash
-   ansible-playbook -i inventory/hosts.ini deploy.yml
+   uv run ansible-playbook -i inventory/hosts.ini deploy.yml
    ```
 
 ## 4. Runner Authentication (GitHub Actions)
@@ -60,4 +60,4 @@ Application deployments run event-driven on push to `main` within each repositor
 
 * **Git-less Push Architecture:** The Target Node does not have git access, repository clones, or long-lived personal access tokens. Ansible renders Jinja2 templates locally on the Control Node and pushes configurations over SSH (`rsync`). Only the `root`-locked `/opt/homelab-iac/services/core/gha-runners/.env` (`0600`) holds the GitHub App ID and private key used by the ephemeral runner containers to mint short-lived installation tokens.
 * **Flash Storage Wear Mitigation:** Running continuous server workloads on a MicroSD card risks premature flash failure from swap thrashing and log accumulation. The `foundation.yml` playbook moves the 4GB swapfile to external USB 3.2 storage (`/mnt/media/swapfile`), points Docker's `data-root` to `/mnt/dockerdata`, and enforces strict container log rotation (`10m`, 3 files). We deliberately accept wear on cheap, replaceable external storage to protect the core OS boot filesystem.
-* **Least-Privilege File Permissions (`0600`):** Sensitive files rendered by Ansible (`.env`, `gcp-kms.json`) are locked down to `owner: root` and `mode: 0600`, preventing unprivileged containers and processes from reading host secrets.
+* **Least-Privilege File Permissions (`0600`):** Sensitive files rendered by Ansible are locked down to `mode: 0600` with minimal ownership—`.env` files are owned by `root`, while container-mounted secrets are scoped directly to their service container UID (`gcp-kms.json` → UID `100` for Vault, `init-mongo.js` → UID `999` for MongoDB, `alertmanager.yml` → UID `65534` for Alertmanager)—preventing unrelated containers and processes from reading host secrets.
